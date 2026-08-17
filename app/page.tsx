@@ -1,69 +1,335 @@
-import Image from "next/image";
+'use client';
+
+import React, { useState } from 'react';
+import { Navbar } from '@/components/Navbar';
+import { Hero } from '@/components/Hero';
+import { ModelLineup } from '@/components/ModelLineup';
+import { Philosophy } from '@/components/Philosophy';
+import { Ticker } from '@/components/Ticker';
+import { ProblemGrid } from '@/components/ProblemGrid';
+import { HowItWorks } from '@/components/HowItWorks';
+import { Technology } from '@/components/Technology';
+import { ProductPreview } from '@/components/ProductPreview';
+import { ConfidenceScore } from '@/components/ConfidenceScore';
+import { FinalCTA } from '@/components/FinalCTA';
+import { Footer } from '@/components/Footer';
+
+// App Consultation components
+import { PhotoUpload } from '@/components/PhotoUpload';
+import { SkinAnalysisDashboard } from '@/components/SkinAnalysisDashboard';
+import { ColorPaletteSection } from '@/components/ColorPaletteSection';
+import { OutfitRecommendations } from '@/components/OutfitRecommendations';
+import { VirtualTryOnSection } from '@/components/VirtualTryOnSection';
+import { StyleEvaluation } from '@/components/StyleEvaluation';
+import { AIStyleMirrorDashboard } from '@/components/AIStyleMirrorDashboard';
+import { ProductModal } from '@/components/ProductModal';
+
+import { YouCamSkinAnalysisResult, VTOResult } from '@/lib/youcam/types';
+import { ColorRecommendation, OutfitItem, UserPreferences, StyleMatchEvaluation } from '@/lib/recommendation/types';
+import { generateRecommendedColors } from '@/lib/recommendation/colors';
+import { generateOutfitRecommendations } from '@/lib/recommendation/outfits';
+import { evaluateStyleMatch } from '@/lib/recommendation/scoring';
+import { X } from 'lucide-react';
+
+type ConsultationStep = 'none' | 'upload' | 'analyzing' | 'results' | 'colors' | 'outfits' | 'vto' | 'evaluation' | 'mirror';
 
 export default function Home() {
+  const [consultationStep, setConsultationStep] = useState<ConsultationStep>('none');
+  const [userImage, setUserImage] = useState<string | null>(null);
+  
+  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
+  const [skinResult, setSkinResult] = useState<YouCamSkinAnalysisResult | null>(null);
+  
+  const [colors, setColors] = useState<ColorRecommendation[]>([]);
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>({
+    occasion: 'Everyday',
+    stylePreference: 'Minimal',
+    fitPreference: 'Regular',
+    measurements: {
+      heightCm: 178,
+      chestInches: 40,
+      waistInches: 32,
+      shoulderInches: 18,
+      bodyType: 'Athletic',
+    },
+  });
+  
+  const [outfits, setOutfits] = useState<OutfitItem[]>([]);
+  const [selectedOutfit, setSelectedOutfit] = useState<OutfitItem | null>(null);
+  
+  const [isGeneratingVTO, setIsGeneratingVTO] = useState<boolean>(false);
+  const [vtoResult, setVtoResult] = useState<VTOResult | null>(null);
+  const [savedTryOns, setSavedTryOns] = useState<VTOResult[]>([]);
+  
+  const [evaluation, setEvaluation] = useState<StyleMatchEvaluation | null>(null);
+  const [isProductModalOpen, setIsProductModalOpen] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Trigger skin analysis via Next.js server API route
+  const handleStartAnalysis = async (imageInput: string) => {
+    setUserImage(imageInput);
+    setConsultationStep('analyzing');
+    setIsAnalyzing(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch('/api/youcam/skin-analysis', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: imageInput }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Skin AI analysis failed.');
+      }
+
+      const data: YouCamSkinAnalysisResult = await res.json();
+      setSkinResult(data);
+
+      // Generate colors
+      const recommendedColors = generateRecommendedColors(data);
+      setColors(recommendedColors);
+
+      // Generate initial outfits based on Body Measurements & Skin AI
+      const recommendedOutfits = generateOutfitRecommendations(data, userPreferences);
+      setOutfits(recommendedOutfits);
+
+      setIsAnalyzing(false);
+      setConsultationStep('results');
+    } catch (err: any) {
+      console.error('Skin Analysis Error:', err);
+      setIsAnalyzing(false);
+      setErrorMessage(err.message || 'We couldn\'t analyze this photo. Try a clearer front-facing image with good lighting.');
+      setConsultationStep('upload');
+    }
+  };
+
+  // Re-generate outfits whenever user changes preferences/measurements
+  const handlePreferenceChange = (newPrefs: UserPreferences) => {
+    setUserPreferences(newPrefs);
+    if (skinResult) {
+      const updatedOutfits = generateOutfitRecommendations(skinResult, newPrefs);
+      setOutfits(updatedOutfits);
+    }
+  };
+
+  // Trigger Virtual Try-On via Next.js server API route
+  const handleSelectOutfitToTry = async (outfit: OutfitItem) => {
+    setSelectedOutfit(outfit);
+    setConsultationStep('vto');
+    setIsGeneratingVTO(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch('/api/youcam/apparel-vto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          personImage: userImage,
+          garmentImage: outfit.garmentImageUrl,
+          garmentCategory: outfit.category,
+          garmentColor: outfit.primaryColor,
+          garmentName: outfit.primaryGarment,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Apparel VTO failed.');
+      }
+
+      const data: VTOResult = await res.json();
+      data.compatibilityScore = outfit.compatibility;
+      
+      setVtoResult(data);
+      setSavedTryOns((prev) => {
+        const exists = prev.some((item) => item.garmentName === data.garmentName);
+        return exists ? prev : [data, ...prev];
+      });
+
+      // Calculate evaluation
+      if (skinResult) {
+        const evalData = evaluateStyleMatch(skinResult, outfit, userPreferences);
+        setEvaluation(evalData);
+      }
+
+      setIsGeneratingVTO(false);
+    } catch (err: any) {
+      console.error('VTO Error:', err);
+      setIsGeneratingVTO(false);
+      setErrorMessage(err.message || 'Virtual Try-On generation failed. Please try again.');
+    }
+  };
+
+  // Handle Custom Garment Upload for VTO
+  const handleUploadCustomGarment = (garmentImage: string, name: string) => {
+    const customOutfitItem: OutfitItem = {
+      id: `custom_${Date.now()}`,
+      title: name,
+      lookNumber: 'Look Custom',
+      category: 'Custom Upload',
+      primaryGarment: name,
+      brand: 'Custom Boutique',
+      primaryColor: 'Custom',
+      primaryColorHex: '#C5A880',
+      secondaryGarment: 'Personal Style Item',
+      bottomGarment: 'Neutral Denim',
+      compatibility: 92,
+      whyItWorks: 'Evaluated against your appearance profile to verify tone and contrast harmony.',
+      imageUrl: garmentImage,
+      garmentImageUrl: garmentImage,
+      price: '₹2,999',
+      purchaseUrl: 'https://www.uniqlo.com',
+      recommendedSize: 'M (38-40)',
+      bodyFitRationale: 'Custom tailored item fit',
+      tags: ['Custom Upload', 'Verified Fit'],
+    };
+
+    handleSelectOutfitToTry(customOutfitItem);
+  };
+
+  const handleResetConsultation = () => {
+    setConsultationStep('none');
+    setUserImage(null);
+    setSkinResult(null);
+    setVtoResult(null);
+    setSavedTryOns([]);
+    setEvaluation(null);
+    setSelectedOutfit(null);
+    setErrorMessage(null);
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+    <div className="min-h-screen bg-[#FFF9F0] text-[#0F172A] flex flex-col font-sans selection:bg-[#0F172A] selection:text-[#FFF9F0]">
+      
+      {/* Editorial Navigation */}
+      <Navbar onStartConsultation={() => setConsultationStep('upload')} />
+
+      {/* Main Landing Page Experience (Active when consultation is 'none') */}
+      {consultationStep === 'none' && (
+        <main className="flex-1">
+          <Hero onStart={() => setConsultationStep('upload')} />
+          <ModelLineup />
+          <Philosophy />
+          <Ticker />
+          <ProblemGrid onStart={() => setConsultationStep('upload')} />
+          <HowItWorks onStart={() => setConsultationStep('upload')} />
+          <Technology />
+          <ProductPreview onStart={() => setConsultationStep('upload')} />
+          <ConfidenceScore onStart={() => setConsultationStep('upload')} />
+          <FinalCTA onStart={() => setConsultationStep('upload')} />
+          <Footer />
+        </main>
+      )}
+
+      {/* Full-Screen Interactive AI Consultation Drawer/View */}
+      {consultationStep !== 'none' && (
+        <div className="fixed inset-0 z-50 bg-[#FFF9F0] text-[#0F172A] overflow-y-auto flex flex-col animate-fade-in">
+          
+          {/* Top Neo-Brutalist Consultation Bar */}
+          <div className="sticky top-0 z-50 bg-[#FFF9F0] border-b-3 border-[#0F172A] px-6 py-4 flex items-center justify-between shadow-[0px_4px_0px_0px_#0F172A]">
+            <div className="flex items-center gap-3">
+              <span className="font-serif text-2xl font-extrabold tracking-widest text-[#0F172A]">MIRRORFIT</span>
+              <span className="px-3 py-1 bg-[#D4FF00] border-2 border-[#0F172A] font-mono text-xs font-bold uppercase tracking-wider shadow-[2px_2px_0px_0px_#0F172A]">
+                AI Consultation
+              </span>
+            </div>
+
+            <button
+              onClick={handleResetConsultation}
+              className="px-4 py-2 bg-white text-[#0F172A] border-2 border-[#0F172A] shadow-[3px_3px_0px_0px_#0F172A] font-mono text-xs font-bold uppercase tracking-wider hover:bg-[#E2D5F8] transition flex items-center gap-2"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              <span>Return to Editorial</span>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Toast Notification */}
+          {errorMessage && (
+            <div className="bg-[#FF6B35] border-3 border-[#0F172A] text-[#FFF9F0] px-6 py-3 text-xs font-mono font-bold text-center flex items-center justify-between max-w-2xl mx-auto mt-4 rounded-xl shadow-[4px_4px_0px_0px_#0F172A]">
+              <span>⚠️ {errorMessage}</span>
+              <button onClick={() => setErrorMessage(null)} className="ml-4 font-bold hover:text-white">✕</button>
+            </div>
+          )}
+
+          {/* Consultation Steps */}
+          <div className="flex-1 py-8">
+            {consultationStep === 'upload' && (
+              <PhotoUpload onImageSelected={handleStartAnalysis} />
+            )}
+
+            {(consultationStep === 'analyzing' || consultationStep === 'results') && (
+              <SkinAnalysisDashboard
+                isAnalyzing={isAnalyzing}
+                userImage={userImage}
+                result={skinResult}
+                onProceedToColors={() => setConsultationStep('colors')}
+              />
+            )}
+
+            {consultationStep === 'colors' && (
+              <ColorPaletteSection
+                colors={colors}
+                onProceedToOutfits={() => setConsultationStep('outfits')}
+              />
+            )}
+
+            {consultationStep === 'outfits' && (
+              <OutfitRecommendations
+                outfits={outfits}
+                userPreferences={userPreferences}
+                onPreferenceChange={handlePreferenceChange}
+                onSelectOutfit={handleSelectOutfitToTry}
+                onUploadCustomGarment={handleUploadCustomGarment}
+              />
+            )}
+
+            {consultationStep === 'vto' && (
+              <VirtualTryOnSection
+                isGenerating={isGeneratingVTO}
+                userImage={userImage}
+                selectedOutfit={selectedOutfit}
+                vtoResult={vtoResult}
+                savedTryOns={savedTryOns}
+                onSelectSavedTryOn={(res) => setVtoResult(res)}
+                onProceedToEvaluation={() => setConsultationStep('evaluation')}
+              />
+            )}
+
+            {consultationStep === 'evaluation' && evaluation && selectedOutfit && skinResult && (
+              <StyleEvaluation
+                evaluation={evaluation}
+                outfit={selectedOutfit}
+                skinResult={skinResult}
+                onProceedToMirror={() => setConsultationStep('mirror')}
+                onShopNow={() => setIsProductModalOpen(true)}
+              />
+            )}
+
+            {consultationStep === 'mirror' && (
+              <AIStyleMirrorDashboard
+                skinResult={skinResult}
+                vtoResult={vtoResult}
+                outfit={selectedOutfit}
+                colors={colors}
+                evaluation={evaluation}
+                onShopNow={() => setIsProductModalOpen(true)}
+                onRestart={handleResetConsultation}
+              />
+            )}
+          </div>
+
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      )}
+
+      {/* Mock Product Checkout Modal */}
+      <ProductModal
+        outfit={selectedOutfit}
+        isOpen={isProductModalOpen}
+        onClose={() => setIsProductModalOpen(false)}
+      />
+
     </div>
   );
 }
